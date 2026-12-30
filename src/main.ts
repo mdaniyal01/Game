@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { buildMap } from './map';
 import { Car } from './vehicle';
+import { loadCarModel } from './assets';
+import { addTraffic } from './life';
 import { noise, setup, tex } from './gfx';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -22,7 +24,6 @@ async function start() {
 
   gfx = setup(renderer, scene, camera);
   const sun = gfx.sun;
-  let firstPerson = false;
   const soil = tex(512, 512, g => noise(g, '#8f7e5f', 14000));
   soil.repeat.setScalar(200);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshStandardMaterial({ map: soil, roughness: 1 }));
@@ -33,6 +34,15 @@ async function start() {
 
   const spawn = await buildMap(scene, world);
   const car = new Car(scene, world);
+  await loadCarModel(car).catch(e => console.error('Car model failed, using simple body', e));
+  const traffic = addTraffic(scene, world, spawn.roads, spawn);
+  // a small pool of real lights follows the nearest streetlamps
+  const lampLights = Array.from({ length: 6 }, () => new THREE.PointLight(0xffc478, 0, 22, 1.6));
+  scene.add(...lampLights);
+  let night = false, view = 0, orbit = 0, drag = false;
+  renderer.domElement.addEventListener('pointerdown', () => drag = true);
+  addEventListener('pointerup', () => drag = false);
+  addEventListener('pointermove', e => { if (drag) orbit -= e.movementX * 0.006; });
   const reset = () => car.reset(spawn.x, spawn.z, spawn.yaw);
   reset();
   const help = 'Liberty Market, Gulberg. W/S drive and brake, A/D steer, Space handbrake, R reset, C camera, N night.';
@@ -42,8 +52,8 @@ async function start() {
   addEventListener('keydown', e => {
     keys.add(e.code);
     if (e.code === 'KeyR') reset();
-    if (e.code === 'KeyC') firstPerson = !firstPerson;
-    if (e.code === 'KeyN') { const on = gfx!.toggleNight(); spawn.night(on); car.lights(on); }
+    if (e.code === 'KeyC') { view = (view + 1) % 3; orbit = 0; }
+    if (e.code === 'KeyN') { const on = night = gfx!.toggleNight(); spawn.night(on); car.lights(on); }
     if (e.code === 'KeyF' && car.fuel <= 0) car.refuel();
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   });
@@ -56,17 +66,18 @@ async function start() {
   renderer.setAnimationLoop(now => {
     const frame = Math.min((now - last) / 1000, 0.1);
     last = now; acc += frame;
-    while (acc >= STEP) { car.update(keys, STEP); world.timestep = STEP; world.step(); acc -= STEP; }
+    while (acc >= STEP) { car.update(keys, STEP); traffic(STEP, car.mesh.position); world.timestep = STEP; world.step(); acc -= STEP; }
     car.sync();
     const p = car.mesh.position;
     const q = car.mesh.quaternion;
-    if (firstPerson) {
-      // bonnet view
-      camera.position.set(0, 1.0, 0.75).applyQuaternion(q).add(p);
-      camera.lookAt(look.set(0, 0.8, 12).applyQuaternion(q).add(p));
+    if (view) {
+      // 1 = driver seat, 2 = bonnet
+      const eye = view === 1 ? car.seat.clone() : new THREE.Vector3(0, 1.0, 0.75);
+      camera.position.copy(eye).applyQuaternion(q).add(p);
+      camera.lookAt(look.set(Math.sin(orbit) * 10, -1, Math.cos(orbit) * 10).add(eye).applyQuaternion(q).add(p));
     } else {
       look.copy(p).setY(p.y + 0.9);
-      camPos.set(0, 0, -6.4).applyQuaternion(q).add(p).setY(p.y + 2.3);
+      camPos.set(Math.sin(orbit) * -6.4, 0, Math.cos(orbit) * -6.4).applyQuaternion(q).add(p).setY(p.y + 2.3);
       // pull the camera in front of any wall between it and the car
       const dir = camPos.clone().sub(look), dist = dir.length();
       dir.divideScalar(dist);
@@ -75,6 +86,8 @@ async function start() {
       camera.position.lerp(camPos, 1 - Math.exp(-7 * frame));
       camera.lookAt(look);
     }
+    const nearest = night ? [...spawn.lamps].sort((x, y) => x.distanceToSquared(p) - y.distanceToSquared(p)) : [];
+    lampLights.forEach((l, i) => { l.intensity = nearest[i] ? 45 : 0; if (nearest[i]) l.position.copy(nearest[i]); });
     sun.position.copy(gfx!.sunDir).multiplyScalar(90).add(p);
     sun.target.position.copy(p);
     $('speed').textContent = car.kmh.toFixed(0);

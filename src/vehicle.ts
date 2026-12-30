@@ -16,6 +16,25 @@ export class Car {
   private wheels: THREE.Group[] = [];
   private steer = 0;
   private beams: THREE.SpotLight[] = [];
+  private custom?: { lift: number };
+  seat = new THREE.Vector3(0.3, 0.9, 0);
+
+  // code-built body without physics, for traffic
+  static shell(color: number) {
+    const car = Object.create(Car.prototype) as Car;
+    car.mesh = new THREE.Group(); car.wheels = []; car.beams = [];
+    const holder = new THREE.Scene(); car.build(holder);
+    car.beams.forEach(b => b.removeFromParent());
+    car.wheels.forEach((w, i) => w.position.set(WHEELS[i][0] * 1.08, -0.24, WHEELS[i][1]));
+    (car.mesh.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhysicalMaterial>).material.color.setHex(color);
+    return car.mesh;
+  }
+
+  useModel(model: THREE.Object3D, wheels: THREE.Group[], lift: number, seat: THREE.Vector3) {
+    this.mesh.clear();
+    this.mesh.add(model, ...wheels, ...this.beams.flatMap(b => [b, b.target]));
+    this.wheels = wheels; this.custom = { lift }; this.seat = seat;
+  }
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setCanSleep(false).setCcdEnabled(true));
@@ -68,7 +87,8 @@ export class Car {
       add(box(0.36, 0.14, 0.1), head, x, 0.3, 1.75);
       add(box(0.2, 0.3, 0.08), tail, x * 1.12, 0.42, -1.76);
       const beam = new THREE.SpotLight(0xfff0cf, 0, 45, 0.5, 0.6, 1.2);
-      beam.position.set(x, 0.4, 1.8); beam.target.position.set(x, -0.6, 14);
+      beam.position.set(x, 0.45, 2.25); beam.target.position.set(x, -0.6, 14);
+      beam.castShadow = x > 0; beam.shadow.mapSize.set(1024, 1024); beam.shadow.bias = -0.001;
       this.mesh.add(beam, beam.target); this.beams.push(beam);
     }
     add(box(0.7, 0.2, 0.08), black, 0, 0.1, 1.79);
@@ -88,7 +108,7 @@ export class Car {
     scene.add(this.mesh);
   }
 
-  lights(on: boolean) { this.beams.forEach(b => b.intensity = on ? 320 : 0); }
+  lights(on: boolean) { this.beams.forEach(b => b.intensity = on ? 200 : 0); }
 
   reset(x: number, z: number, yaw: number) {
     this.body.setTranslation({ x, y: 1, z }, true);
@@ -133,7 +153,9 @@ export class Car {
     this.mesh.position.copy(this.body.translation() as THREE.Vector3);
     this.mesh.quaternion.copy(this.body.rotation() as THREE.Quaternion);
     this.wheels.forEach((w, i) => {
-      w.position.set(WHEELS[i][0] * 1.08, -(this.ctl.wheelSuspensionLength(i) ?? 0.3), WHEELS[i][1]);
+      const y = -(this.ctl.wheelSuspensionLength(i) ?? 0.3);
+      if (this.custom) w.position.y = y + this.custom.lift;
+      else w.position.set(WHEELS[i][0] * 1.08, y, WHEELS[i][1]);
       w.rotation.y = this.ctl.wheelSteering(i) ?? 0;
       w.children[0].rotation.x = this.ctl.wheelRotation(i) ?? 0;
     });

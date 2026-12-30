@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { facade, noise, rand, shop, tex } from './gfx';
+import { facade, noise, rand, shop, tex, windowGlow } from './gfx';
+import { plantTrees } from './assets';
 
 const LAT = 31.5102, LON = 74.3441; // Liberty Market, Gulberg
 const toXZ = (p: { lat: number; lon: number }) =>
@@ -29,7 +30,8 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   const walk = std({ map: paving, roughness: 0.95 });
   const white = std({ color: 0xe8e2cc, roughness: 0.6 });
   const kerb = std({ map: tex(64, 64, g => { g.fillStyle = '#d8d3c4'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#2b2b2b'; g.fillRect(0, 0, 32, 64); }) });
-  const upper = ['#b5654a', '#d8c7a3', '#a9aaa2', '#c99a6b'].map(c => std({ map: facade(c), roughness: 0.8 }));
+  const glow = windowGlow();
+  const upper = ['#b5654a', '#d8c7a3', '#a9aaa2', '#c99a6b', '#8e4434', '#e4ded0'].map((c, k) => std({ map: facade(c, k === 4), roughness: 0.8, emissive: 0xffffff, emissiveMap: glow, emissiveIntensity: 0 }));
   const shops = ([['AL-NOOR CLOTH', 'النور کلاتھ', '#8c1f28'], ['CHAI KHANA', 'چائے خانہ', '#155c43'], ['BISMILLAH MOBILES', 'بسم اللہ موبائلز', '#1d3f8f'], ['LAHORI SWEETS', 'لاہوری مٹھائی', '#a85a0c']])
     .map(([a, b, c]) => { const t = shop(a, b, c); return std({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.08 }); });
   const roof = std({ map: surface('#8b857a', 5000, 0.2), roughness: 1 });
@@ -101,6 +103,20 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
     });
   });
 
+  // zebra crossings at road ends, plus drain covers and asphalt patches
+  const patch = std({ color: 0x2c2d30, roughness: 0.95 }), iron = std({ color: 0x55504a, metalness: 0.7, roughness: 0.5 });
+  roads.forEach(({ pts, w }, i) => {
+    const a = pts[0], b = pts[1];
+    if (!b) return;
+    const d = b.clone().sub(a).normalize(), len = a.distanceTo(b);
+    if (w >= 10 && len > 14) for (let off = -w / 2 + 1; off < w / 2 - 0.5; off += 1.1)
+      quad(white, a.clone().addScaledVector(d, 6), a.clone().addScaledVector(d, 9), 0.55, 0.072, off);
+    if (len > 12) {
+      disc(iron, a.clone().addScaledVector(d, len * 0.6).addScalar(1.2), 0.42, 0.068);
+      if (i % 3 === 0) quad(patch, a.clone().addScaledVector(d, len * 0.3), a.clone().addScaledVector(d, len * 0.3 + 2.5), 1.8, 0.065, w / 5);
+    }
+  });
+
   const balconies: { x: number; y: number; z: number; yaw: number }[] = [];
   prints.forEach((way, i) => {
     const pts = rings[i];
@@ -116,7 +132,7 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
         tri(m, [A, B, C]); tri(m, [A, C, D]);
       };
       wall(shops[(i + j) % 4], 0, 3.4, Math.max(1, Math.round(len / 6)), 1);
-      wall(upper[i % 4], 3.4, h, Math.max(1, Math.round(len / 4)), (h - 3.4) / 3.2);
+      wall(upper[i % upper.length], 3.4, h, Math.max(1, Math.round(len / 4)), (h - 3.4) / 3.2);
       wall(roof, h, h + 0.8, len / 4, 0.25);
       solid.push(a.x, 0, a.y, b.x, 0, b.y, b.x, h, b.y, a.x, 0, a.y, b.x, h, b.y, a.x, h, a.y);
       if (len > 6 && h > 8 && rand() > 0.6) balconies.push({ x: (a.x + b.x) / 2, y: 6.5, z: (a.y + b.y) / 2, yaw: -Math.atan2(b.y - a.y, b.x - a.x) });
@@ -149,11 +165,7 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
     mesh.castShadow = true; mesh.computeBoundingSphere(); scene.add(mesh);
   };
   const at = (list: THREE.Vector2[], y: number) => list.map(p => ({ x: p.x, y, z: p.y, yaw: rand() * 6 }));
-  instances(new THREE.CylinderGeometry(0.12, 0.2, 2.8, 7), std({ color: 0x5b412c }), at(trees, 1.4));
-  const leaf = std({ color: 0x3f6b2a, roughness: 1 });
-  const crown = new THREE.IcosahedronGeometry(1.5, 2), cp = crown.attributes.position;
-  for (let k = 0; k < cp.count; k++) { const s = 1 + 0.18 * Math.sin(cp.getX(k) * 7) * Math.cos(cp.getY(k) * 5 + cp.getZ(k) * 6); cp.setXYZ(k, cp.getX(k) * s, cp.getY(k) * s, cp.getZ(k) * s); }
-  instances(crown, leaf, at(trees, 3.7));
+  plantTrees(scene, world, trees);
   const steel = std({ color: 0x4c5358, metalness: 0.7, roughness: 0.4 });
   const posts = lamps.map(l => ({ x: l.p.x, y: 3, z: l.p.y, yaw: l.yaw }));
   instances(new THREE.CylinderGeometry(0.07, 0.12, 6, 8), steel, posts);
@@ -162,6 +174,6 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   instances(new THREE.BoxGeometry(0.3, 0.14, 0.5).translate(0, 2.95, 1.25), bulb, posts);
   instances(new THREE.BoxGeometry(2.6, 0.15, 0.9).translate(0, 0, 0.3), roof, balconies);
   instances(new THREE.BoxGeometry(2.6, 0.8, 0.06).translate(0, 0.45, 0.72), steel, balconies);
-  const night = (on: boolean) => { bulb.emissiveIntensity = on ? 5 : 0.2; shops.forEach(m => m.emissiveIntensity = on ? 0.9 : 0.08); };
-  return { ...spawn, night };
+  const night = (on: boolean) => { bulb.emissiveIntensity = on ? 5 : 0.2; shops.forEach(m => m.emissiveIntensity = on ? 0.9 : 0.08); upper.forEach(m => m.emissiveIntensity = on ? 0.9 : 0); };
+  return { ...spawn, night, roads, lamps: lamps.map(l => new THREE.Vector3(l.p.x, 5.6, l.p.y)) };
 }

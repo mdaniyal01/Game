@@ -1,0 +1,3 @@
+- Car: "Car Concept" from KhronosGroup/glTF-Sample-Assets, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Based on a CC0 model by Unity Fan. Modified here: rescaled, logos and plate hidden, glass simplified. Khronos logos are not licensed.
+- Trees: @dgreenheck/ez-tree, MIT.
+- Map data: © OpenStreetMap contributors, ODbL.

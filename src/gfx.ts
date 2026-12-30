@@ -24,8 +24,10 @@ export function noise(g: CanvasRenderingContext2D, base: string, n: number) {
   }
 }
 // one bay (4 m x 3.2 m) with a window, frame, grille and sill
-export const facade = (wall: string) => tex(256, 256, g => {
+export const windowGlow = () => tex(256, 256, g => { g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#8a6a34'; g.fillRect(62, 60, 66, 130); });
+export const facade = (wall: string, brick = false) => tex(256, 256, g => {
   noise(g, wall, 2500);
+  if (brick) { g.fillStyle = '#d9c9b055'; for (let y = 0; y < 256; y += 16) { g.fillRect(0, y, 256, 2); for (let x = y % 32; x < 256; x += 32) g.fillRect(x, y, 2, 16); } }
   g.fillStyle = '#e9e2d0'; g.fillRect(52, 50, 152, 150);
   const gr = g.createLinearGradient(60, 60, 200, 190);
   gr.addColorStop(0, '#6f93a6'); gr.addColorStop(1, '#14222b');
@@ -77,8 +79,9 @@ export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera:
       scene.background = night ? new THREE.Color(0x070b16) : null;
       (scene.fog as THREE.FogExp2).color.set(night ? 0x070b16 : 0xc8c3b4);
       scene.environmentIntensity = night ? 0.18 : 1;
-      sun.intensity = night ? 0.15 : 2.6; hemi.intensity = night ? 0.9 : 0.5;
-      bloom.strength = night ? 0.8 : 0.15; bloom.threshold = night ? 0.7 : 0.95;
+      sun.intensity = night ? 0.15 : 2.6; hemi.intensity = night ? 1.1 : 0.5;
+      bloom.strength = night ? 0.45 : 0.15; bloom.threshold = night ? 0.7 : 0.95;
+      renderer.toneMappingExposure = night ? 0.85 : 0.6;
       return night;
     },
   };

@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { hdr } from './pbr';
 
 let seed = 7;
 export const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -53,7 +54,11 @@ export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera:
   const u = sky.material.uniforms;
   u.turbidity.value = 6; u.rayleigh.value = 1.4; u.mieCoefficient.value = 0.006; u.sunPosition.value.copy(sunDir);
   const env = new THREE.Scene(); env.add(sky);
-  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(env, 0, 0.1, 1000).texture;
+  const skyEnv = new THREE.PMREMGenerator(renderer).fromScene(env, 0, 0.1, 1000).texture;
+  scene.environment = skyEnv;
+  let dayEnv: THREE.Texture = skyEnv, nightEnv: THREE.Texture = skyEnv;
+  hdr(elevation < 15 ? 'evening' : 'day').then(t => { dayEnv = t; if (!night) scene.environment = t; });
+  hdr('night').then(t => { nightEnv = t; if (night) scene.environment = t; });
   scene.add(sky);
   scene.fog = new THREE.FogExp2(0xc8c3b4, 0.0035);
   const hemi = new THREE.HemisphereLight(0xcfe2ff, 0x7a6248, 0.5);
@@ -62,26 +67,28 @@ export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera:
   Object.assign(sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, far: 260 });
   scene.add(hemi, sun, sun.target);
 
-  const composer = new EffectComposer(renderer);
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(size.x, size.y, { samples: 4, type: THREE.HalfFloatType }));
   composer.addPass(new RenderPass(scene, camera));
   const ao = new GTAOPass(scene, camera, innerWidth, innerHeight);
   ao.updateGtaoMaterial({ radius: 0.8 });
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.15, 0.4, 0.95);
   composer.addPass(ao); composer.addPass(bloom); composer.addPass(new OutputPass());
-  renderer.toneMappingExposure = 0.6;
+  renderer.toneMappingExposure = 0.85;
 
   let night = false;
   return {
     composer, sun, sunDir,
     toggleNight() {
       night = !night;
+      scene.environment = night ? nightEnv : dayEnv;
       sky.visible = !night;
       scene.background = night ? new THREE.Color(0x070b16) : null;
       (scene.fog as THREE.FogExp2).color.set(night ? 0x070b16 : 0xc8c3b4);
-      scene.environmentIntensity = night ? 0.18 : 1;
+      scene.environmentIntensity = night ? 0.9 : 0.8;
       sun.intensity = night ? 0.15 : 2.6; hemi.intensity = night ? 1.1 : 0.5;
       bloom.strength = night ? 0.45 : 0.15; bloom.threshold = night ? 0.7 : 0.95;
-      renderer.toneMappingExposure = night ? 0.85 : 0.6;
+      renderer.toneMappingExposure = night ? 0.9 : 0.85;
       return night;
     },
   };

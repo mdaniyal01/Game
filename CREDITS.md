@@ -1,3 +1,5 @@
 - Car: "Car Concept" from KhronosGroup/glTF-Sample-Assets, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Based on a CC0 model by Unity Fan. Modified here: rescaled, logos and plate hidden, glass simplified. Khronos logos are not licensed.
+- PBR textures: Poly Haven, CC0 (via github.com/zuujis-cc0 mirrors).
+- HDR environments and brick texture: three.js r170 examples (HDRIs originate from Poly Haven, CC0).
 - Trees: @dgreenheck/ez-tree, MIT.
 - Map data: © OpenStreetMap contributors, ODbL.

@@ -34,6 +34,7 @@ export class Car {
     this.mesh.clear();
     this.mesh.add(model, ...wheels, ...this.beams.flatMap(b => [b, b.target]));
     this.wheels = wheels; this.custom = { lift }; this.seat = seat;
+    const fill = new THREE.PointLight(0xfff2e0, 0.5, 1.6); fill.position.copy(seat); this.mesh.add(fill);
   }
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
@@ -141,6 +142,10 @@ export class Car {
       this.ctl.setWheelFrictionSlip(i, hand && !front ? 0.7 : 2);
       this.ctl.setWheelSideFrictionStiffness(i, hand && !front ? 0.4 : 1);
     }
+    this.mesh.traverse(o => {
+      if (!/Taillights$/.test(o.name)) return;
+      o.traverse(c => { const mat = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (mat?.emissive) { mat.emissive.setHex(0xff1408); mat.emissiveIntensity = brake || hand ? 5 : 0.8; } });
+    });
     this.ctl.updateVehicle(dt);
     if (this.fuel > 0) {
       const perKm = SPEC.litresPerKm * (0.7 + Math.abs(drive) * 0.8);

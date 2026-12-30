@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { facade, noise, rand, shop, tex, windowGlow } from './gfx';
+import { noise, rand, shop, tex } from './gfx';
+import { pbr } from './pbr';
 import { plantTrees } from './assets';
 
 let LAT = 31.5102, LON = 74.3441;
@@ -25,18 +26,19 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   const ways = await fetchOSM();
   const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, ...o });
   const surface = (base: string, n: number, rep: number) => { const t = tex(512, 512, g => noise(g, base, n)); t.repeat.setScalar(rep); return t; };
-  const asphalt = std({ map: surface('#45464a', 22000, 0.15), roughness: 0.82 });
+  const asphalt = pbr('asphalt_02', 0.22, { color: 0xb8b8b8 });
   const paving = tex(256, 256, g => { noise(g, '#a8968a', 3000); g.strokeStyle = '#00000050'; for (let i = 0; i < 256; i += 32) { g.strokeRect(i, 0, 32, 256); g.strokeRect(0, i, 256, 32); } });
   paving.repeat.setScalar(0.5);
-  const walk = std({ map: paving, roughness: 0.95 });
+  const walk = pbr('concrete_floor_02', 0.4);
   const white = std({ color: 0xe8e2cc, roughness: 0.6 });
   const kerb = std({ map: tex(64, 64, g => { g.fillStyle = '#d8d3c4'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#2b2b2b'; g.fillRect(0, 0, 32, 64); }) });
-  const glow = windowGlow();
-  const upper = ['#b5654a', '#d8c7a3', '#a9aaa2', '#c99a6b', '#8e4434', '#e4ded0'].map((c, k) => std({ map: facade(c, k === 4), roughness: 0.8, emissive: 0xffffff, emissiveMap: glow, emissiveIntensity: 0 }));
+    const upper = [pbr('brick', 1), pbr('clay_plaster', 1), pbr('concrete_wall_008', 1), pbr('blue_plaster_weathered', 1), pbr('clay_plaster', 1, { color: 0xffdfc0 }), pbr('concrete_wall_008', 1, { color: 0xfff2dc })];
   const shops = ([['AL-NOOR CLOTH', 'النور کلاتھ', '#8c1f28'], ['CHAI KHANA', 'چائے خانہ', '#155c43'], ['BISMILLAH MOBILES', 'بسم اللہ موبائلز', '#1d3f8f'], ['LAHORI SWEETS', 'لاہوری مٹھائی', '#a85a0c']])
     .map(([a, b, c]) => { const t = shop(a, b, c); return std({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.08 }); });
   asphalt.name = 'asphalt';
-  const roof = std({ map: surface('#8b857a', 5000, 0.2), roughness: 1 });
+  const roof = pbr('concrete_wall_008', 0.25, { color: 0x9a958a });
+  type Spot = { x: number; y: number; z: number; yaw: number };
+  const panes: Spot[] = [], lit: Spot[] = [], awnings: Spot[] = [];
 
   // geometry is batched per material and 150 m chunk, so off-screen chunks are culled
   const batches = new Map<string, { m: THREE.Material; p: number[]; uv: number[] }>();
@@ -136,6 +138,13 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
       wall(shops[(i + j) % 4], 0, 3.4, Math.max(1, Math.round(len / 6)), 1);
       wall(upper[i % upper.length], 3.4, h, Math.max(1, Math.round(len / 4)), (h - 3.4) / 3.2);
       wall(roof, h, h + 0.8, len / 4, 0.25);
+      // real window and awning geometry on the outer face
+      const yaw = -Math.atan2(b.y - a.y, b.x - a.x), nx = Math.sin(yaw), nz = Math.cos(yaw), bays = Math.floor(len / 2.6);
+      for (let k = 0; k < bays; k++) {
+        const f = (k + 0.5) / bays, x = a.x + (b.x - a.x) * f + nx * 0.04, z = a.y + (b.y - a.y) * f + nz * 0.04;
+        for (let y = 5; y < h - 0.8; y += 3.2) (rand() > 0.7 ? lit : panes).push({ x, y, z, yaw });
+        if (k % 2 === 0 && len > 5) awnings.push({ x: x + nx * 0.5, y: 2.55, z: z + nz * 0.5, yaw });
+      }
       solid.push(a.x, 0, a.y, b.x, 0, b.y, b.x, h, b.y, a.x, 0, a.y, b.x, h, b.y, a.x, h, a.y);
       if (len > 6 && h > 8 && rand() > 0.6) balconies.push({ x: (a.x + b.x) / 2, y: 6.5, z: (a.y + b.y) / 2, yaw: -Math.atan2(b.y - a.y, b.x - a.x) });
     });
@@ -176,6 +185,14 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   instances(new THREE.BoxGeometry(0.3, 0.14, 0.5).translate(0, 2.95, 1.25), bulb, posts);
   instances(new THREE.BoxGeometry(2.6, 0.15, 0.9).translate(0, 0, 0.3), roof, balconies);
   instances(new THREE.BoxGeometry(2.6, 0.8, 0.06).translate(0, 0.45, 0.72), steel, balconies);
-  const night = (on: boolean) => { bulb.emissiveIntensity = on ? 5 : 0.2; shops.forEach(m => m.emissiveIntensity = on ? 0.9 : 0.08); upper.forEach(m => m.emissiveIntensity = on ? 0.9 : 0); };
+  const paneGlass = std({ color: 0x223844, metalness: 1, roughness: 0.06 });
+  const paneLit = std({ color: 0x223844, metalness: 0.6, roughness: 0.15, emissive: 0xffc774, emissiveIntensity: 0 });
+  const frame = std({ color: 0xe4dfd2, roughness: 0.55 });
+  for (const [list, mat] of [[panes, paneGlass], [lit, paneLit]] as const) instances(new THREE.BoxGeometry(1.3, 1.6, 0.05), mat, list);
+  const all = [...panes, ...lit];
+  for (const [w, t, x, y] of [[1.5, 0.1, 0, 0.83], [1.62, 0.14, 0, -0.85], [0.09, 1.7, -0.69, 0], [0.09, 1.7, 0.69, 0], [0.05, 1.6, 0, 0]])
+    instances(new THREE.BoxGeometry(w, t, y < -0.8 ? 0.28 : 0.14).translate(x, y, 0.05), frame, all);
+  [0x8c1f28, 0x155c43].forEach((c, i) => instances(new THREE.BoxGeometry(2.4, 0.07, 1.1).rotateX(0.28), std({ color: c, roughness: 0.8 }), awnings.filter((_, k) => k % 2 === i)));
+  const night = (on: boolean) => { paneLit.emissiveIntensity = on ? 1.4 : 0; bulb.emissiveIntensity = on ? 5 : 0.2; shops.forEach(m => m.emissiveIntensity = on ? 0.9 : 0.08); upper.forEach(m => m.emissiveIntensity = on ? 0.9 : 0); };
   return { ...spawn, night, roads, lamps: lamps.map(l => new THREE.Vector3(l.p.x, 5.6, l.p.y)) };
 }

@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { load, LOCKED, newLook, PLACES, Save, store, VEHICLES } from './data';
 import { applyLook } from './look';
 import { previewCar } from './assets';
+import { buildShowroom } from './showroom';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const pkr = (n: number) => 'Rs ' + Math.round(n).toLocaleString('en-PK');
 const PRICES = { paint: 45000, rim: 60000, tint: 8000, spoiler: 90000, plate: 5000 };
@@ -14,20 +18,22 @@ export function showMenu(onEnter: (s: Save) => void) {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true;
   document.body.prepend(renderer.domElement);
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a1512); scene.fog = new THREE.Fog(0x0a1512, 9, 24);
-  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0a1512); scene.fog = new THREE.Fog(0x0a1512, 16, 40);
   const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 60);
   camera.position.set(4.6, 1.7, 4.8);
   const orbit = new OrbitControls(camera, renderer.domElement);
-  Object.assign(orbit, { enablePan: false, minDistance: 3.5, maxDistance: 9, maxPolarAngle: 1.5, autoRotate: true, autoRotateSpeed: 0.8 });
+  Object.assign(orbit, { enablePan: false, minDistance: 3.5, maxDistance: 10, maxPolarAngle: 1.5, autoRotate: true, autoRotateSpeed: 0.8 });
   orbit.target.set(0, 0.3, 0);
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(7, 64), new THREE.MeshStandardMaterial({ color: 0x1b2723, metalness: 0.6, roughness: 0.35 }));
-  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.6; floor.receiveShadow = true;
-  const key = new THREE.SpotLight(0xffe2ad, 90, 20, 0.7, 0.6); key.position.set(3, 6, 3); key.castShadow = true;
-  scene.add(floor, key);
+  buildShowroom(scene);
+  const key = new THREE.SpotLight(0xffe8c4, 60, 20, 0.7, 0.8); key.position.set(3, 6, 3); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+  scene.add(key);
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { samples: 4, type: THREE.HalfFloatType }));
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.4, 1.1));
+  composer.addPass(new OutputPass());
   addEventListener('resize', resize); resize();
-  function resize() { camera.aspect = innerWidth / innerHeight; if (innerWidth > 700) camera.setViewOffset(innerWidth, innerHeight, -200, 0, innerWidth, innerHeight); else camera.clearViewOffset(); camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); }
-  renderer.setAnimationLoop(() => { orbit.update(); renderer.render(scene, camera); });
+  function resize() { camera.aspect = innerWidth / innerHeight; if (innerWidth > 700) camera.setViewOffset(innerWidth, innerHeight, -200, 0, innerWidth, innerHeight); else camera.clearViewOffset(); camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); }
+  renderer.setAnimationLoop(() => { orbit.update(); composer.render(); });
 
   const ui = document.createElement('div'); ui.id = 'menu'; document.body.append(ui);
   let shown = s.active || 'hatch', model: THREE.Object3D | undefined, token = 0;

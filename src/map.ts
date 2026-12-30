@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { facade, noise, rand, shop, tex } from './gfx';
 
 const LAT = 31.5102, LON = 74.3441; // Liberty Market, Gulberg
 const toXZ = (p: { lat: number; lon: number }) =>
@@ -21,56 +21,147 @@ async function fetchOSM(): Promise<Way[]> {
 
 export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   const ways = await fetchOSM();
-  const road: number[] = [], lines: number[] = [], walls: THREE.BufferGeometry[][] = [[], [], [], []];
-  let spawn = { x: 0, z: 0, yaw: 0 }, best = Infinity;
-  const quad = (out: number[], a: THREE.Vector2, b: THREE.Vector2, w: number, y: number) => {
-    const n = new THREE.Vector2(a.y - b.y, b.x - a.x).setLength(w / 2);
-    for (const p of [a.clone().add(n), b.clone().add(n), a.clone().sub(n), b.clone().add(n), b.clone().sub(n), a.clone().sub(n)])
-      out.push(p.x, y, p.y);
+  const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, ...o });
+  const surface = (base: string, n: number, rep: number) => { const t = tex(512, 512, g => noise(g, base, n)); t.repeat.setScalar(rep); return t; };
+  const asphalt = std({ map: surface('#45464a', 22000, 0.15), roughness: 0.82 });
+  const paving = tex(256, 256, g => { noise(g, '#a8968a', 3000); g.strokeStyle = '#00000050'; for (let i = 0; i < 256; i += 32) { g.strokeRect(i, 0, 32, 256); g.strokeRect(0, i, 256, 32); } });
+  paving.repeat.setScalar(0.5);
+  const walk = std({ map: paving, roughness: 0.95 });
+  const white = std({ color: 0xe8e2cc, roughness: 0.6 });
+  const kerb = std({ map: tex(64, 64, g => { g.fillStyle = '#d8d3c4'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#2b2b2b'; g.fillRect(0, 0, 32, 64); }) });
+  const upper = ['#b5654a', '#d8c7a3', '#a9aaa2', '#c99a6b'].map(c => std({ map: facade(c), roughness: 0.8 }));
+  const shops = ([['AL-NOOR CLOTH', 'النور کلاتھ', '#8c1f28'], ['CHAI KHANA', 'چائے خانہ', '#155c43'], ['BISMILLAH MOBILES', 'بسم اللہ موبائلز', '#1d3f8f'], ['LAHORI SWEETS', 'لاہوری مٹھائی', '#a85a0c']])
+    .map(([a, b, c]) => { const t = shop(a, b, c); return std({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.08 }); });
+  const roof = std({ map: surface('#8b857a', 5000, 0.2), roughness: 1 });
+
+  // geometry is batched per material and 150 m chunk, so off-screen chunks are culled
+  const batches = new Map<string, { m: THREE.Material; p: number[]; uv: number[] }>();
+  const tri = (m: THREE.Material, v: number[][]) => {
+    const key = `${m.uuid}:${Math.floor(v[0][0] / 150)}:${Math.floor(v[0][2] / 150)}`;
+    let b = batches.get(key);
+    if (!b) batches.set(key, b = { m, p: [], uv: [] });
+    for (const [x, y, z, s, t] of v) { b.p.push(x, y, z); b.uv.push(s ?? x, t ?? z); }
   };
-  ways.forEach((way, i) => {
-    const pts = way.geometry.map(toXZ);
-    if (way.tags.highway) {
-      const width = /primary|trunk/.test(way.tags.highway) ? 14 : /secondary|tertiary/.test(way.tags.highway) ? 10 : 6;
-      const y = 0.02 + (i % 20) * 0.0005;
-      pts.forEach((a, j) => {
-        for (let k = 0; k < 12; k++) { // round joints
-          const t = k / 12 * Math.PI * 2, u = (k + 1) / 12 * Math.PI * 2, r = width / 2;
-          road.push(a.x, y, a.y, a.x + Math.cos(t) * r, y, a.y + Math.sin(t) * r, a.x + Math.cos(u) * r, y, a.y + Math.sin(u) * r);
-        }
-        const b = pts[j + 1];
-        if (!b) return;
-        quad(road, a, b, width, y);
-        const len = a.distanceTo(b);
-        if (width >= 10) for (let d = 0; d + 3 < len; d += 8)
-          quad(lines, a.clone().lerp(b, d / len), a.clone().lerp(b, (d + 3) / len), 0.18, 0.04);
-        const dist = a.length();
-        if (len > 8 && dist < best) { best = dist; spawn = { x: (a.x + b.x) / 2, z: (a.y + b.y) / 2, yaw: Math.atan2(b.x - a.x, b.y - a.y) }; }
-      });
-    } else if (way.tags.building && pts.length > 3) {
-      const h = Number(way.tags['building:levels']) * 3.2 || 6 + (i % 4) * 2;
-      const geo = new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(p => new THREE.Vector2(p.x, -p.y))), { depth: h, bevelEnabled: false });
-      geo.rotateX(-Math.PI / 2);
-      const v = geo.attributes.position.array as Float32Array;
-      world.createCollider(RAPIER.ColliderDesc.trimesh(v.slice(), Uint32Array.from({ length: v.length / 3 }, (_, n) => n)));
-      walls[i % 4].push(geo);
+  const quad = (m: THREE.Material, a: THREE.Vector2, b: THREE.Vector2, w: number, y: number, off = 0) => {
+    const d = new THREE.Vector2(a.y - b.y, b.x - a.x).normalize();
+    const at = (p: THREE.Vector2, k: number) => [p.x + d.x * k, y, p.y + d.y * k];
+    const l = off - w / 2, r = off + w / 2;
+    tri(m, [at(a, r), at(b, r), at(a, l)]); tri(m, [at(b, r), at(b, l), at(a, l)]);
+  };
+  const disc = (m: THREE.Material, c: THREE.Vector2, r: number, y: number) => {
+    for (let k = 0; k < 16; k++) {
+      const t = k / 16 * Math.PI * 2, u = (k + 1) / 16 * Math.PI * 2;
+      tri(m, [[c.x, y, c.y], [c.x + Math.cos(t) * r, y, c.y + Math.sin(t) * r], [c.x + Math.cos(u) * r, y, c.y + Math.sin(u) * r]]);
     }
-  });
-  const flat = (v: number[], color: number) => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color, roughness: 0.9, side: THREE.DoubleSide }));
-    m.receiveShadow = true;
-    scene.add(m);
   };
-  flat(road, 0x35373a);
-  flat(lines, 0xe8e2cc);
-  [0xb5654a, 0xd8c7a3, 0x9c9c94, 0xc99a6b].forEach((color, i) => {
-    if (!walls[i].length) return;
-    const m = new THREE.Mesh(mergeGeometries(walls[i]), new THREE.MeshStandardMaterial({ color, roughness: 0.85 }));
-    m.castShadow = m.receiveShadow = true;
-    scene.add(m);
+
+  const widthOf = (h: string) => /primary|trunk/.test(h) ? 14 : /secondary|tertiary/.test(h) ? 10 : 6;
+  const roads = ways.filter(w => w.tags.highway).map(w => ({ pts: w.geometry.map(toXZ), w: widthOf(w.tags.highway) }));
+  const prints = ways.filter(w => w.tags.building && w.geometry.length > 3);
+  const line = new THREE.Line3(), tmp = new THREE.Vector3();
+  const segs = roads.flatMap(r => r.pts.slice(1).map((b, j) => ({ a: r.pts[j], b, w: r.w })));
+  const rings = prints.map(w => w.geometry.map(toXZ));
+  const inside = (p: THREE.Vector2, ring: THREE.Vector2[]) => ring.reduce((c, a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    return (a.y > p.y) !== (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) ? !c : c;
+  }, false);
+  const free = (p: THREE.Vector2) => segs.every(s => {
+    line.start.set(s.a.x, 0, s.a.y); line.end.set(s.b.x, 0, s.b.y);
+    line.closestPointToPoint(tmp.set(p.x, 0, p.y), true, tmp);
+    return Math.hypot(tmp.x - p.x, tmp.z - p.y) > s.w / 2 + 0.8;
+  }) && !rings.some(r => inside(p, r));
+
+  let spawn = { x: 0, z: 0, yaw: 0 }, best = Infinity;
+  const trees: THREE.Vector2[] = [], lamps: { p: THREE.Vector2; yaw: number }[] = [];
+  roads.forEach(({ pts, w }, i) => {
+    const y = 0.05 + (i % 20) * 0.0006;
+    pts.forEach((a, j) => {
+      disc(walk, a, w / 2 + 2.2, 0.02); disc(asphalt, a, w / 2, y);
+      const b = pts[j + 1];
+      if (!b) return;
+      quad(walk, a, b, w + 4.4, 0.02); quad(asphalt, a, b, w, y);
+      const len = a.distanceTo(b), at = (d: number) => a.clone().lerp(b, d / len);
+      const n = new THREE.Vector2(a.y - b.y, b.x - a.x).normalize();
+      for (let d = 3; d + 3 < len - 3; d += 2) for (const side of [-1, 1]) {
+        const off = side * (w / 2 + 0.15);
+        if (free(at(d + 1).addScaledVector(n, side * 1.5))) quad(kerb, at(d), at(d + 2), 0.3, 0.1, off);
+      }
+      if (w >= 10) {
+        for (let d = 2; d + 3 < len; d += 7) quad(white, at(d), at(d + 3), 0.16, 0.07);
+        for (const side of [-1, 1]) quad(white, a, b, 0.12, 0.069, side * (w / 2 - 0.5));
+      }
+      for (let d = 6; d < len; d += 11) {
+        const side = rand() > 0.5 ? 1 : -1, p = at(d).addScaledVector(n, side * (w / 2 + 1.6));
+        if (!free(p)) continue;
+        if (rand() > 0.35) trees.push(p);
+        else lamps.push({ p, yaw: Math.atan2(-side * n.x, -side * n.y) });
+      }
+      const dist = a.length();
+      if (len > 8 && dist < best) { best = dist; spawn = { x: (a.x + b.x) / 2, z: (a.y + b.y) / 2, yaw: Math.atan2(b.x - a.x, b.y - a.y) }; }
+    });
   });
-  return spawn;
+
+  const balconies: { x: number; y: number; z: number; yaw: number }[] = [];
+  prints.forEach((way, i) => {
+    const pts = rings[i];
+    const h = Number(way.tags['building:levels']) * 3.2 || 6.4 + Math.floor(rand() * 3) * 3.2;
+    const solid: number[] = [];
+    if (THREE.ShapeUtils.area(pts.slice(0, -1)) > 0) pts.reverse(); // so shop signs read correctly from outside
+    pts.forEach((a, j) => {
+      const b = pts[j + 1];
+      if (!b) return;
+      const len = a.distanceTo(b);
+      const wall = (m: THREE.Material, y0: number, y1: number, u: number, v: number) => {
+        const A = [a.x, y0, a.y, 0, 0], B = [b.x, y0, b.y, u, 0], C = [b.x, y1, b.y, u, v], D = [a.x, y1, a.y, 0, v];
+        tri(m, [A, B, C]); tri(m, [A, C, D]);
+      };
+      wall(shops[(i + j) % 4], 0, 3.4, Math.max(1, Math.round(len / 6)), 1);
+      wall(upper[i % 4], 3.4, h, Math.max(1, Math.round(len / 4)), (h - 3.4) / 3.2);
+      wall(roof, h, h + 0.8, len / 4, 0.25);
+      solid.push(a.x, 0, a.y, b.x, 0, b.y, b.x, h, b.y, a.x, 0, a.y, b.x, h, b.y, a.x, h, a.y);
+      if (len > 6 && h > 8 && rand() > 0.6) balconies.push({ x: (a.x + b.x) / 2, y: 6.5, z: (a.y + b.y) / 2, yaw: -Math.atan2(b.y - a.y, b.x - a.x) });
+    });
+    const flatRing = pts.slice(0, -1);
+    for (const f of THREE.ShapeUtils.triangulateShape(flatRing, [])) tri(roof, f.map(k => [flatRing[k].x, h, flatRing[k].y]));
+    world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(solid), Uint32Array.from({ length: solid.length / 3 }, (_, n) => n)));
+  });
+
+  for (const b of batches.values()) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    g.computeVertexNormals();
+    // flat ground layers must face up
+    if (b.m === asphalt || b.m === walk || b.m === white || b.m === kerb) {
+      const n = g.attributes.normal;
+      for (let k = 0; k < n.count; k++) n.setXYZ(k, 0, n.getY(k) < 0 ? -1 : 1, 0);
+      (b.m as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+    }
+    const mesh = new THREE.Mesh(g, b.m);
+    mesh.receiveShadow = true; mesh.castShadow = b.m !== asphalt && b.m !== walk && b.m !== white;
+    scene.add(mesh);
+  }
+
+  const o = new THREE.Object3D();
+  const instances = (g: THREE.BufferGeometry, m: THREE.Material, list: { x: number; y: number; z: number; yaw: number }[]) => {
+    const mesh = new THREE.InstancedMesh(g, m, list.length);
+    list.forEach((t, k) => { o.position.set(t.x, t.y, t.z); o.rotation.y = t.yaw; o.updateMatrix(); mesh.setMatrixAt(k, o.matrix); });
+    mesh.castShadow = true; mesh.computeBoundingSphere(); scene.add(mesh);
+  };
+  const at = (list: THREE.Vector2[], y: number) => list.map(p => ({ x: p.x, y, z: p.y, yaw: rand() * 6 }));
+  instances(new THREE.CylinderGeometry(0.12, 0.2, 2.8, 7), std({ color: 0x5b412c }), at(trees, 1.4));
+  const leaf = std({ color: 0x3f6b2a, roughness: 1 });
+  const crown = new THREE.IcosahedronGeometry(1.5, 2), cp = crown.attributes.position;
+  for (let k = 0; k < cp.count; k++) { const s = 1 + 0.18 * Math.sin(cp.getX(k) * 7) * Math.cos(cp.getY(k) * 5 + cp.getZ(k) * 6); cp.setXYZ(k, cp.getX(k) * s, cp.getY(k) * s, cp.getZ(k) * s); }
+  instances(crown, leaf, at(trees, 3.7));
+  const steel = std({ color: 0x4c5358, metalness: 0.7, roughness: 0.4 });
+  const posts = lamps.map(l => ({ x: l.p.x, y: 3, z: l.p.y, yaw: l.yaw }));
+  instances(new THREE.CylinderGeometry(0.07, 0.12, 6, 8), steel, posts);
+  instances(new THREE.BoxGeometry(0.08, 0.08, 1.3).translate(0, 3, 0.6), steel, posts);
+  const bulb = std({ color: 0xfff1cc, emissive: 0xffc870, emissiveIntensity: 0.2 });
+  instances(new THREE.BoxGeometry(0.3, 0.14, 0.5).translate(0, 2.95, 1.25), bulb, posts);
+  instances(new THREE.BoxGeometry(2.6, 0.15, 0.9).translate(0, 0, 0.3), roof, balconies);
+  instances(new THREE.BoxGeometry(2.6, 0.8, 0.06).translate(0, 0.45, 0.72), steel, balconies);
+  const night = (on: boolean) => { bulb.emissiveIntensity = on ? 5 : 0.2; shops.forEach(m => m.emissiveIntensity = on ? 0.9 : 0.08); };
+  return { ...spawn, night };
 }

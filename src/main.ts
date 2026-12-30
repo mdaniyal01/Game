@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { buildMap } from './map';
 import { Car } from './vehicle';
+import { noise, setup, tex } from './gfx';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -9,8 +10,6 @@ async function start() {
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xbfd3dc);
-  scene.fog = new THREE.Fog(0xbfd3dc, 120, 480);
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
@@ -18,15 +17,15 @@ async function start() {
   renderer.shadowMap.enabled = true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   document.body.prepend(renderer.domElement);
-  addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+  let gfx: ReturnType<typeof setup> | undefined;
+  addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); gfx?.composer.setSize(innerWidth, innerHeight); });
 
-  scene.add(new THREE.HemisphereLight(0xdcecff, 0x8a7456, 1.4));
-  const sun = new THREE.DirectionalLight(0xffe2b5, 2.5);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 250 });
-  scene.add(sun, sun.target);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshStandardMaterial({ color: 0x9b8b6c, roughness: 1 }));
+  gfx = setup(renderer, scene, camera);
+  const sun = gfx.sun;
+  let firstPerson = false;
+  const soil = tex(512, 512, g => noise(g, '#8f7e5f', 14000));
+  soil.repeat.setScalar(200);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshStandardMaterial({ map: soil, roughness: 1 }));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
@@ -36,13 +35,15 @@ async function start() {
   const car = new Car(scene, world);
   const reset = () => car.reset(spawn.x, spawn.z, spawn.yaw);
   reset();
-  const help = 'Liberty Market, Gulberg. W/S drive and brake, A/D steer, Space handbrake, R reset.';
+  const help = 'Liberty Market, Gulberg. W/S drive and brake, A/D steer, Space handbrake, R reset, C camera, N night.';
   $('msg').textContent = help;
 
   const keys = new Set<string>();
   addEventListener('keydown', e => {
     keys.add(e.code);
     if (e.code === 'KeyR') reset();
+    if (e.code === 'KeyC') firstPerson = !firstPerson;
+    if (e.code === 'KeyN') { const on = gfx!.toggleNight(); spawn.night(on); car.lights(on); }
     if (e.code === 'KeyF' && car.fuel <= 0) car.refuel();
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
   });
@@ -58,18 +59,30 @@ async function start() {
     while (acc >= STEP) { car.update(keys, STEP); world.timestep = STEP; world.step(); acc -= STEP; }
     car.sync();
     const p = car.mesh.position;
-    camPos.set(0, 2.6, -7).applyQuaternion(car.mesh.quaternion).add(p);
-    camPos.y = p.y + 2.6;
-    camera.position.lerp(camPos, 1 - Math.exp(-6 * frame));
-    camera.lookAt(look.copy(p).setY(p.y + 0.8));
-    sun.position.set(p.x + 40, 70, p.z + 30);
+    const q = car.mesh.quaternion;
+    if (firstPerson) {
+      // bonnet view
+      camera.position.set(0, 1.0, 0.75).applyQuaternion(q).add(p);
+      camera.lookAt(look.set(0, 0.8, 12).applyQuaternion(q).add(p));
+    } else {
+      look.copy(p).setY(p.y + 0.9);
+      camPos.set(0, 0, -6.4).applyQuaternion(q).add(p).setY(p.y + 2.3);
+      // pull the camera in front of any wall between it and the car
+      const dir = camPos.clone().sub(look), dist = dir.length();
+      dir.divideScalar(dist);
+      const hit = world.castRay(new RAPIER.Ray(look, dir), dist, true, undefined, undefined, undefined, car.body);
+      if (hit) camPos.copy(look).addScaledVector(dir, Math.max(1, hit.timeOfImpact - 0.3));
+      camera.position.lerp(camPos, 1 - Math.exp(-7 * frame));
+      camera.lookAt(look);
+    }
+    sun.position.copy(gfx!.sunDir).multiplyScalar(90).add(p);
     sun.target.position.copy(p);
     $('speed').textContent = car.kmh.toFixed(0);
     $('rpm').textContent = `${car.rpm.toFixed(0)} rpm`;
     $('fuelText').textContent = `Fuel ${car.fuel.toFixed(1)} of ${car.tank} L`;
     ($('fuel') as HTMLMeterElement).value = car.fuel / car.tank;
     $('msg').textContent = car.fuel <= 0 ? 'Fuel khatam. Press F for emergency fuel.' : help;
-    renderer.render(scene, camera);
+    gfx!.composer.render();
   });
 }
 start().catch((e: Error) => { $('msg').textContent = e.message; });

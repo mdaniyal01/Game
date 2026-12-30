@@ -47,8 +47,8 @@ export const shop = (name: string, urdu: string, color: string) => tex(512, 256,
   g.fillStyle = '#c9c5bb'; for (let x = 30; x <= 330; x += 100) g.fillRect(x, 96, 5, 160);
 });
 
-export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(62), 0.8);
+export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, elevation = 45, warm = 0xffdcaa) {
+  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elevation), 0.8);
   const sky = new Sky(); sky.scale.setScalar(900);
   const u = sky.material.uniforms;
   u.turbidity.value = 6; u.rayleigh.value = 1.4; u.mieCoefficient.value = 0.006; u.sunPosition.value.copy(sunDir);
@@ -57,7 +57,7 @@ export function setup(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera:
   scene.add(sky);
   scene.fog = new THREE.FogExp2(0xc8c3b4, 0.0035);
   const hemi = new THREE.HemisphereLight(0xcfe2ff, 0x7a6248, 0.5);
-  const sun = new THREE.DirectionalLight(0xffdcaa, 2.6);
+  const sun = new THREE.DirectionalLight(warm, 2.6);
   sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
   Object.assign(sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, far: 260 });
   scene.add(hemi, sun, sun.target);

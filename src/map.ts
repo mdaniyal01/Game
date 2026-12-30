@@ -3,7 +3,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { facade, noise, rand, shop, tex, windowGlow } from './gfx';
 import { plantTrees } from './assets';
 
-const LAT = 31.5102, LON = 74.3441; // Liberty Market, Gulberg
+let LAT = 31.5102, LON = 74.3441;
+export const setCentre = ([lat, lon]: [number, number]) => { LAT = lat; LON = lon; };
 const toXZ = (p: { lat: number; lon: number }) =>
   new THREE.Vector2((p.lon - LON) * 111320 * Math.cos(LAT * Math.PI / 180), -(p.lat - LAT) * 111320);
 
@@ -34,6 +35,7 @@ export async function buildMap(scene: THREE.Scene, world: RAPIER.World) {
   const upper = ['#b5654a', '#d8c7a3', '#a9aaa2', '#c99a6b', '#8e4434', '#e4ded0'].map((c, k) => std({ map: facade(c, k === 4), roughness: 0.8, emissive: 0xffffff, emissiveMap: glow, emissiveIntensity: 0 }));
   const shops = ([['AL-NOOR CLOTH', 'النور کلاتھ', '#8c1f28'], ['CHAI KHANA', 'چائے خانہ', '#155c43'], ['BISMILLAH MOBILES', 'بسم اللہ موبائلز', '#1d3f8f'], ['LAHORI SWEETS', 'لاہوری مٹھائی', '#a85a0c']])
     .map(([a, b, c]) => { const t = shop(a, b, c); return std({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.08 }); });
+  asphalt.name = 'asphalt';
   const roof = std({ map: surface('#8b857a', 5000, 0.2), roughness: 1 });
 
   // geometry is batched per material and 150 m chunk, so off-screen chunks are culled

@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { buildMap } from './map';
+import { buildMap, setCentre } from './map';
+import { load, PLACES, Save, store, VEHICLES } from './data';
+import { applyLook } from './look';
+import { showMenu } from './menu';
+import { SPEC } from './vehicle';
 import { Car } from './vehicle';
 import { loadCarModel } from './assets';
 import { addTraffic } from './life';
@@ -8,13 +12,18 @@ import { noise, setup, tex } from './gfx';
 
 const $ = (id: string) => document.getElementById(id)!;
 
-async function start() {
+async function start(save: Save) {
+  const vehicle = VEHICLES.find(v => v.id === save.active)!, owned = save.owned[vehicle.id];
+  const opt = save.setup;
+  Object.assign(SPEC, vehicle.spec);
+  setCentre(PLACES[opt.place]);
+  document.body.classList.add('driving');
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setPixelRatio(save.quality === 'High' ? Math.min(devicePixelRatio, 1.5) : 0.8);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -22,7 +31,7 @@ async function start() {
   let gfx: ReturnType<typeof setup> | undefined;
   addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); gfx?.composer.setSize(innerWidth, innerHeight); });
 
-  gfx = setup(renderer, scene, camera);
+  gfx = setup(renderer, scene, camera, ...({ Morning: [20, 0xffe2c0], Afternoon: [55, 0xfff0d8], Evening: [8, 0xff9a52], Night: [45, 0xffdcaa] } as Record<string, [number, number]>)[opt.time]);
   const sun = gfx.sun;
   const soil = tex(512, 512, g => noise(g, '#8f7e5f', 14000));
   soil.repeat.setScalar(200);
@@ -34,18 +43,20 @@ async function start() {
 
   const spawn = await buildMap(scene, world);
   const car = new Car(scene, world);
-  await loadCarModel(car).catch(e => console.error('Car model failed, using simple body', e));
+  if (vehicle.id === 'concept') await loadCarModel(car).catch(e => console.error('Car model failed, using simple body', e));
+  applyLook(car.mesh, owned.look);
+  car.fuel = owned.fuel;
   const traffic = addTraffic(scene, world, spawn.roads, spawn);
   // a small pool of real lights follows the nearest streetlamps
   const lampLights = Array.from({ length: 6 }, () => new THREE.PointLight(0xffc478, 0, 22, 1.6));
   scene.add(...lampLights);
-  let night = false, view = 0, orbit = 0, drag = false;
+  let paused = false, saved = 0, night = false, view = opt.camera === 'First person' ? 1 : 0, orbit = 0, drag = false;
   renderer.domElement.addEventListener('pointerdown', () => drag = true);
   addEventListener('pointerup', () => drag = false);
   addEventListener('pointermove', e => { if (drag) orbit -= e.movementX * 0.006; });
   const reset = () => car.reset(spawn.x, spawn.z, spawn.yaw);
   reset();
-  const help = 'Liberty Market, Gulberg. W/S drive and brake, A/D steer, Space handbrake, R reset, C camera, N night.';
+  const help = `${opt.place}. W/S drive, A/D steer, Space handbrake, R reset, C camera, N night, Esc pause.`;
   $('msg').textContent = help;
 
   const keys = new Set<string>();
@@ -60,12 +71,41 @@ async function start() {
   addEventListener('keyup', e => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
 
+  if (opt.time === 'Night') { night = gfx.toggleNight(); spawn.night(true); car.lights(true); }
+  const fog = scene.fog as THREE.FogExp2;
+  if (opt.weather !== 'Sunny') { sun.intensity *= 0.3; fog.density = opt.weather === 'Foggy' ? 0.018 : 0.006; }
+  let rain: THREE.Points | undefined;
+  if (opt.weather === 'Rainy') {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: 6000 }, (_, i) => Math.random() * (i % 3 === 1 ? 18 : 40) - (i % 3 === 1 ? 0 : 20)), 3));
+    rain = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xbcd0e0, size: 0.06, transparent: true, opacity: 0.7 }));
+    scene.add(rain);
+    scene.traverse(o => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial; if (m?.name === 'asphalt') { m.roughness = 0.25; m.metalness = 0.4; } });
+  }
+  const panel = document.createElement('div'); panel.id = 'pause'; panel.hidden = true;
+  const pause = (on: boolean) => { paused = on; panel.hidden = !on; keys.clear(); };
+  for (const [label, fn] of [['Resume', () => pause(false)], ['Map', () => map.classList.toggle('big')], ['Garage', () => { location.hash = 'garage'; location.reload(); }], ['Main menu', () => { location.hash = ''; location.reload(); }]] as const)
+    panel.append(Object.assign(document.createElement('button'), { textContent: label, onclick: fn }));
+  const map = document.createElement('canvas'); map.id = 'map'; map.width = map.height = 360;
+  document.body.append(panel, map);
+  addEventListener('keydown', e => { if (e.code === 'Escape') pause(!paused); });
+  const mg = map.getContext('2d')!;
+  const drawMap = (p: THREE.Vector3) => {
+    mg.clearRect(0, 0, 360, 360); mg.strokeStyle = '#d9d4c4'; mg.lineCap = 'round';
+    for (const r of spawn.roads) { mg.lineWidth = r.w / 2; mg.beginPath(); r.pts.forEach((q, i) => mg[i ? 'lineTo' : 'moveTo'](180 + (q.x - p.x) * 1.2, 180 + (q.y - p.z) * 1.2)); mg.stroke(); }
+    mg.fillStyle = '#e0453a'; mg.beginPath(); mg.arc(180, 180, 7, 0, 7); mg.fill();
+  };
   const STEP = 1 / 60;
   let last = performance.now(), acc = 0;
   const camPos = new THREE.Vector3(), look = new THREE.Vector3();
   renderer.setAnimationLoop(now => {
     const frame = Math.min((now - last) / 1000, 0.1);
-    last = now; acc += frame;
+    last = now; if (!paused) acc += frame;
+    drawMap(car.mesh.position);
+    if (!paused) save.money += car.kmh / 3600 * frame * 20000; // driving earns Rs 20,000 per km
+    owned.fuel = car.fuel;
+    if (now - saved > 2000) { saved = now; store(save); }
+    if (rain) { rain.position.copy(car.mesh.position); rain.position.y = -((now / 50) % 6); }
     while (acc >= STEP) { car.update(keys, STEP); traffic(STEP, car.mesh.position); world.timestep = STEP; world.step(); acc -= STEP; }
     car.sync();
     const p = car.mesh.position;
@@ -92,10 +132,11 @@ async function start() {
     sun.target.position.copy(p);
     $('speed').textContent = car.kmh.toFixed(0);
     $('rpm').textContent = `${car.rpm.toFixed(0)} rpm`;
-    $('fuelText').textContent = `Fuel ${car.fuel.toFixed(1)} of ${car.tank} L`;
+    $('fuelText').textContent = `${vehicle.name} · Fuel ${car.fuel.toFixed(1)} of ${car.tank} L`;
     ($('fuel') as HTMLMeterElement).value = car.fuel / car.tank;
-    $('msg').textContent = car.fuel <= 0 ? 'Fuel khatam. Press F for emergency fuel.' : help;
+    $('msg').textContent = car.fuel <= 0 ? 'Fuel khatam. Press F for emergency fuel, or refuel in the Garage.' : help;
     gfx!.composer.render();
   });
 }
-start().catch((e: Error) => { $('msg').textContent = e.message; });
+showMenu(save => start(save).catch((e: Error) => { document.body.classList.add('driving'); $('msg').textContent = e.message; }));
+void load;

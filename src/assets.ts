@@ -2,9 +2,17 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Tree } from '@dgreenheck/ez-tree';
-import type { Car } from './vehicle';
+import { Car } from './vehicle';
 
 // "Car Concept" glTF sample model, CC BY 4.0 (see CREDITS.md). Logos and plate are hidden.
+export async function previewCar(id: string) {
+  const root = new THREE.Group();
+  if (id === 'hatch') { root.add(Car.shell(0x8a1520)); return root; }
+  const car = { useModel: (m: THREE.Object3D, w: THREE.Group[]) => root.add(m, ...w) };
+  await loadCarModel(car as unknown as Car);
+  return root;
+}
+
 export async function loadCarModel(car: Car) {
   const gltf = await new GLTFLoader().loadAsync('/models/car.glb');
   const m = gltf.scene;
@@ -20,6 +28,11 @@ export async function loadCarModel(car: Car) {
     if (!mesh.isMesh) return;
     mesh.castShadow = mesh.receiveShadow = true;
     const mat = mesh.material as THREE.MeshPhysicalMaterial;
+    for (let n: THREE.Object3D | null = o; n && n !== m; n = n.parent) {
+      if (/Color1/.test(n.name)) o.userData.part = 'paint';
+      else if (/Rim$/.test(n.name)) o.userData.part = 'rim';
+      else if (/Window(?!.*Gasket)|Windshield$|Rearwindow/.test(n.name) && mat.transmission > 0) o.userData.part = 'glass';
+    }
     if (mat.transmission > 0) Object.assign(mat, { transmission: 0, transparent: true, opacity: 0.1, depthWrite: false });
   });
   m.updateMatrixWorld(true);

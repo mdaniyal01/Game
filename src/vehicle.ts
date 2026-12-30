@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { tex } from './gfx';
 
 // Original compact hatchback (no brand design or logo)
-const SPEC = { mass: 800, force: 1500, brake: 18, topKmh: 140, tank: 27, idleLps: 0.00018, litresPerKm: 0.055 };
+export const SPEC = { mass: 800, force: 1500, brake: 18, topKmh: 140, tank: 27, idleLps: 0.00018, litresPerKm: 0.055 };
 const WHEELS = [[0.68, 1.15], [-0.68, 1.15], [0.68, -1.1], [-0.68, -1.1]];
 
 export class Car {
@@ -54,9 +54,12 @@ export class Car {
 
   private build(scene: THREE.Scene) {
     const paint = new THREE.MeshPhysicalMaterial({ color: 0x8a1520, metalness: 0.6, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.05 });
+    paint.name = 'paint';
     const glass = new THREE.MeshPhysicalMaterial({ color: 0x1b2d36, metalness: 0.9, roughness: 0.04 });
+    glass.name = 'glass';
     const black = new THREE.MeshStandardMaterial({ color: 0x101010, roughness: 0.85 });
     const rim = new THREE.MeshStandardMaterial({ color: 0xd4d7db, metalness: 1, roughness: 0.22 });
+    rim.name = 'rim';
     const add = (g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0, to: THREE.Object3D = this.mesh) => {
       const mesh = new THREE.Mesh(g, m); mesh.position.set(x, y, z); mesh.castShadow = true; to.add(mesh); return mesh;
     };
@@ -93,8 +96,6 @@ export class Car {
     }
     add(box(0.7, 0.2, 0.08), black, 0, 0.1, 1.79);
     add(box(1.4, 0.16, 0.14), black, 0, 0, 1.69); add(box(1.4, 0.18, 0.14), black, 0, 0.02, -1.7);
-    const plate = new THREE.MeshStandardMaterial({ map: tex(256, 80, g => { g.fillStyle = '#eee'; g.fillRect(0, 0, 256, 80); g.fillStyle = '#111'; g.font = 'bold 48px sans-serif'; g.textAlign = 'center'; g.fillText('LEA 2026', 128, 57); }) });
-    add(new THREE.PlaneGeometry(0.45, 0.14), plate, 0, 0.3, -1.82).rotation.y = Math.PI;
     for (let i = 0; i < 4; i++) {
       const w = new THREE.Group(), spin = new THREE.Group();
       add(new THREE.TorusGeometry(0.225, 0.088, 16, 36), black, 0, 0, 0, spin).rotation.y = Math.PI / 2;
